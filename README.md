@@ -1,5 +1,7 @@
 # Mi9 Screen 4.1 · Android 原生副屏
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 把 Android 手机用作电脑副屏。Ubuntu GNOME Wayland 可新建虚拟扩展屏，Windows 可采集已启用的显示器。支持 USB、加密 Wi-Fi 热备、双通道分流、H.264 硬件编解码与触控回传。
 
 首次使用请先阅读[首次绑定与迁移](#首次绑定与迁移)。从源码构建请参考[桌面端](#源码构建与测试)和[Android 客户端](#构建-apk)。推荐使用 USB 连接。独立扫码模式采用未加密 HTTP，仅适合可信网络。
@@ -119,3 +121,9 @@ Go 1.26.8，依赖源码位于 vendor。运行 bash package.sh 构建两个平�
 ## 日常选择
 
 如果目标是少等分片，建议使用「智能切换」。在电脑共享界面点「切回智能模式」即可，无需断线。需要同时使用两路时点「开启双通道」。本机两轮滚动测试交换了两种模式的先后顺序，期间累计分流 190 帧，USB 补发 0 次。短测未显示稳定的帧率优势，应用往返时间也不能用来估算端到端触控延迟。
+
+## 许可
+
+本项目自身以 [MITNC-1.0](LICENSE) 授权（Copyright © 2026 fannis9）。
+MITNC-1.0 是基于 MIT 风格条款的 source-available 许可，排除 Anthropic, PBC 及其关联方；完整条款见 [LICENSE](LICENSE)。
+第三方组件与依赖仍遵循各自许可，见 [NOTICE.txt](NOTICE.txt)。
