@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mi9 USB Screen</title>
+<style>
+*{box-sizing:border-box}body{margin:0;overflow:hidden;background:#05080d;color:#fff;font:15px system-ui;touch-action:manipulation}
+main{position:absolute;inset:0;display:grid;place-items:center}
+#view{width:min(100vw,216.6667dvh);aspect-ratio:13/6;position:relative;overflow:hidden}
+canvas{width:100%;height:100%;display:block}
+#pointer{position:absolute;left:0;top:0;width:1.5%;pointer-events:none;filter:drop-shadow(0 1px 1px #0008);will-change:transform}
+@media(orientation:portrait){#view{width:min(100dvh,216.6667vw)}}
+@media(orientation:portrait){main{width:100dvh;height:100vw;top:50%;left:50%;transform:translate(-50%,-50%) rotate(90deg)}}
+nav{position:absolute;bottom:7%;display:flex;align-items:center;gap:14px;padding:9px 10px 9px 18px;background:#111a27ed;border:1px solid #ffffff30;border-radius:32px;box-shadow:0 4px 16px #0004}
+i{background:#ffc768;border-radius:50%;height:9px;width:9px}button{font:inherit;padding:9px 18px;border-radius:24px;border:0;background:#a2eee0;color:#112321}#stop{background:#ffffff19;color:white}[hidden]{display:none}
+#handle{position:absolute;right:2%;top:4%;background:#152936da;color:#a2eee0;font-size:14px;padding:7px 12px}
+nav{max-width:98%;justify-content:center;gap:7px;flex-wrap:wrap;font-size:14px}button{padding:8px 13px}
+canvas{user-select:none;-webkit-touch-callout:none}
+</style>
+<main data-touch="off" data-width="1560" data-height="720">
+<div id="view"><canvas width="1560" height="720"></canvas>
+<svg id="pointer" viewBox="0 0 24 32" style="display:none"><path d="M1 1L2 25L8 19L13 30L18 28L13 17L22 17Z" stroke="white" stroke-width="1.6" stroke-linejoin="round" fill="#101820"/></svg></div>
+<button id="handle" hidden>☰ 触控中</button><nav><i></i><span>连接中</span><button id="touch" hidden>开启触控</button><button id="quality">切清晰</button><button id="full">进入全屏</button><button id="stop">关闭副屏</button></nav>
+</main>
+<script>
+const $=s=>document.querySelector(s), canvas=$('canvas'), ctx=canvas.getContext('2d',{alpha:false,desynchronized:true}),
+bar=$('nav'), full=$('#full'), label=$('span');
+const transport=/*TRANSPORT*/null;
+let closed=false,awake,timer,connected=false;
+const pointer=$('#pointer'),view=$('#view'),events=transport?{close(){}}:new EventSource('pointer');
+const W=Number($('main').dataset.width), H=Number($('main').dataset.height);
+canvas.width=W;canvas.height=H;
+view.style.aspectRatio=W+'/'+H;
+function layout(){
+  const portrait=matchMedia('(orientation:portrait)').matches;
+  view.style.width='min(100'+(portrait?'dvh':'vw')+', '+(100*W/H)+(portrait?'vw':'dvh')+')';
+}
+layout();window.addEventListener('resize',layout);
+let sharp=false,px=-1,py=-1;
+function place(){
+  pointer.style.display=px<0||py<0||px>=W||py>=H?'none':'block';
+  pointer.style.transform='translate3d('+px*view.clientWidth/W+'px,'+py*view.clientHeight/H+'px,0)';
+}
+events.onmessage=e=>{[px,py]=e.data.split(' ').map(Number);place()};
+events.onerror=()=>pointer.style.display='none';
+new ResizeObserver(place).observe(view);
+$('#quality').onclick=async()=>{
+  const next=!sharp;
+  try{
+    const r=await sendAction(next?'sharp':'fast');
+    if(r.ok){sharp=next;$('#quality').textContent=sharp?'切流畅':'切清晰';label.textContent=sharp?'USB · 清晰':'USB · 流畅';refreshLabel()}
+  }catch{}
+  menu();
+};
+function menu(){
+  bar.hidden=false;clearTimeout(timer);
+  if(document.fullscreenElement && connected && !closed)
+    timer=setTimeout(()=>bar.hidden=true,2500);
+}
+async function wake(){
+  if(!document.fullscreenElement || closed || document.hidden || (awake&&!awake.released))return;
+  try{awake=await navigator.wakeLock.request('screen')}catch{}
+}
+document.onvisibilitychange=wake;
+document.onfullscreenchange=()=>{
+  full.textContent=document.fullscreenElement?'退出全屏':'进入全屏';
+  if(document.fullscreenElement) wake();else awake?.release();
+  menu();
+};
+full.onclick=async()=>{
+  try{
+    if(document.fullscreenElement) return await document.exitFullscreen();
+    await document.documentElement.requestFullscreen();
+    try{await screen.orientation.lock('landscape')}catch{}
+  }catch{label.textContent='请用 Chrome 打开'}
+};
+// A single in-flight request preserves button order. Coalesce pending moves.
+const touch=$('#touch'),handle=$('#handle'),points=new Map();
+let enabled=false,drag=false,multi=false,longTimer,heldLong=false,anchor,scrollY=0,queued=[],sending=false;
+touch.hidden=$('main').dataset.touch!=='on';
+function mapPoint(p){
+  const r=canvas.getBoundingClientRect();
+  let a=(p.clientX-r.left)/r.width,b=(p.clientY-r.top)/r.height;
+  if(matchMedia('(orientation:portrait)').matches)[a,b]=[b,1-a];
+  return {X:Math.min(W-1,Math.max(0,Math.floor(a*W))),Y:Math.min(H-1,Math.max(0,Math.floor(b*H)))};
+}
+async function pump(){
+  if(sending)return;sending=true;
+  try{
+    while(queued.length){
+      const e=queued.shift();
+      if(client)e.ID=client+'-'+(++touchSeq);
+      const opts={method:'POST',headers:{'X-Mi9':'touch','Content-Type':'application/json'},body:JSON.stringify(e),signal:AbortSignal.timeout(900)};
+      const deliver=async wifi=>{const {r}=await request('touch',opts,wifi);if(!r.ok)throw Error();return r};
+      const r=dual&&!wireless?await Promise.any([deliver(false),deliver(true)]):await deliver(wireless);
+      if(!r.ok)throw Error();
+    }
+  }catch{
+    queued=[];disable(false);label.textContent='触控已暂停';menu();
+  }finally{sending=false}
+}
+function send(Op,p={X:0,Y:0},N=0){
+  const e={Op,X:p.X,Y:p.Y,N};
+  if(Op==='move'&&queued.at(-1)?.Op==='move')queued.pop();
+  if(queued.length>18){queued=[{Op:'cancel'}];disable(false)}else queued.push(e);
+  pump()
+}
+function reset(cancel=true){
+  clearTimeout(longTimer);if(drag&&cancel)send('cancel');
+  points.clear();multi=drag=heldLong=false;anchor=null;
+}
+function disable(cancel=true){
+  enabled=false;reset(cancel);handle.hidden=true;touch.textContent='开启触控';canvas.style.touchAction='';menu();
+}
+touch.onclick=()=>{
+  if(enabled){disable();return}
+  if(!connected)return;
+  enabled=true;touch.textContent='关闭触控';handle.hidden=false;canvas.style.touchAction='none';bar.hidden=true;
+};
+handle.onclick=()=>{bar.hidden?menu():bar.hidden=true};
+canvas.oncontextmenu=e=>e.preventDefault();
+canvas.onpointerdown=e=>{
+  if(!enabled||!connected)return;
+  e.preventDefault();canvas.setPointerCapture(e.pointerId);bar.hidden=true;
+  const p=mapPoint(e);points.set(e.pointerId,p);
+  if(points.size===1){
+    anchor=p;longTimer=setTimeout(()=>{
+      if(enabled&&!multi&&!drag&&points.size===1){heldLong=true;send('right',anchor)}
+    },540)
+  }else{
+    clearTimeout(longTimer);if(drag)send('cancel');drag=false;multi=true;
+    scrollY=[...points.values()].reduce((a,b)=>a+b.Y,0)/points.size;
+  }
+};
+canvas.onpointermove=e=>{
+  if(!points.has(e.pointerId))return;
+  const p=mapPoint(e);points.set(e.pointerId,p);
+  if(multi){
+    if(points.size!==2)return;
+    const [a,b]=points.values(),y=(a.Y+b.Y)/2,step=Math.max(20,H/20);
+    const n=Math.max(-4,Math.min(4,Math.trunc((scrollY-y)/step)));
+    if(n){send('scroll',{X:Math.floor((a.X+b.X)/2),Y:Math.floor(y)},n);scrollY-=n*step}
+    return
+  }
+  if(heldLong)return;
+  if(!drag&&Math.hypot(p.X-anchor.X,p.Y-anchor.Y)>Math.max(8,W/110)){
+    clearTimeout(longTimer);drag=true;send('down',anchor)
+  }
+  if(drag)send('move',p)
+};
+canvas.onpointerup=e=>{
+  if(!points.delete(e.pointerId))return;
+  clearTimeout(longTimer);
+  if(!multi&&!heldLong)send(drag?'up':'tap',mapPoint(e));
+  if(!points.size)reset(false)
+};
+canvas.onpointercancel=()=>reset();
+canvas.onlostpointercapture=e=>{if(points.has(e.pointerId))reset()};
+setInterval(()=>{if(drag&&points.size===1)send('move',points.values().next().value)},350);
+window.addEventListener('blur',()=>{if(enabled)disable()});
+window.addEventListener('resize',()=>reset());
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&enabled)disable()});
+
+canvas.onclick=()=>{if(closed||enabled)return;if(document.fullscreenElement)menu();else full.click()};
+function finish(){
+  disable();touch.hidden=true;
+  routeAbort?.abort();events.close();pointer.style.display='none';$('#quality').hidden=true;
+  closed=true;connected=false;menu();awake?.release();
+  if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+  ctx.clearRect(0,0,W,H);label.textContent='副屏已关闭';$('i').style.background='#8793a3';
+  full.hidden=$('#stop').hidden=true;
+}
+$('#stop').onclick=()=>{sendAction('stop',{keepalive:true}).catch(()=>{});finish()};
+// Keep a single request in flight while decoding the previous frame.
+async function receive(n){
+  try{
+    const r=await fetch('frame/'+n,{signal:AbortSignal.timeout(3500)});
+    if(r.status===410)return {end:true};
+    if(!r.ok)throw Error();
+    if(r.status===204)return {n};
+    return {n:Number(r.headers.get('X-Frame')),blob:await r.blob()};
+  }catch{return {error:true}}
+}
+async function run(){
+  let pending=receive(0),last=Date.now();
+  while(!closed){
+    try{
+      const packet=await pending;
+      if(closed||packet.end)break;
+      if(packet.error)throw Error();
+      pending=receive(packet.n);
+      if(packet.blob){
+        const b=await createImageBitmap(packet.blob);
+        if(closed){b.close();break}
+        ctx.drawImage(b,0,0,W,H);b.close();
+      }
+      last=Date.now();
+      if(!connected&&!closed){
+        connected=true;label.textContent=sharp?'USB · 清晰':'USB · 流畅';$('i').style.background='#65e4ba';menu();
+      }
+    }catch{
+      if(closed||Date.now()-last>60000)break;
+      if(enabled)disable();connected=false;ctx.clearRect(0,0,W,H);
+      label.textContent='等待 USB 重连';$('i').style.background='#ffc768';menu();
+      await new Promise(resolve=>setTimeout(resolve,750));
+      if(!closed)pending=receive(0);
+    }
+  }
+  finish();
+}
+const client=transport?.backup?crypto.randomUUID().replaceAll('-',''):'';
+let boost=false,aux=null,dual=false,lastMove=-1,touchSeq=0,codecFailures=0,failure='';
+let usbRTT=0,wifiRTT=0,since=performance.now(),drawn=0,usbBytes=0,wifiBytes=0,waitMs=0,splits=0,repairs=0,summary='';
+const parts=new Map();
+let pending;
+function cursorPacket(data){
+ const [x,y,n]=dec.decode(data).split(' ').map(Number);
+ if(n<=lastMove)return;
+ lastMove=n;px=x;py=y;place()
+}
+async function receiveAux(c){
+ let timeout;
+ try{
+  const arm=()=>{clearTimeout(timeout);timeout=setTimeout(()=>c.abort(),3000)};
+  arm();
+  const {r,id}=await request('aux',{signal:c.signal},true);
+  if(!r.ok)return;
+  const reader=r.body.getReader();
+  let tail=new Uint8Array(),serial=0;
+  while(!c.signal.aborted){
+   const {value,done}=await reader.read();if(done)return;
+   wifiBytes+=value.length;
+   const buf=new Uint8Array(tail.length+value.length);
+   buf.set(tail);buf.set(value,tail.length);
+   let p=0;
+   while(p+4<=buf.length){
+    const n=new DataView(buf.buffer,p).getUint32(0);
+    if(n>9000000||n<37)throw Error();
+    if(p+4+n>buf.length)break;
+    const pkt=await unseal(buf.subarray(p+4,p+4+n),id);p+=4+n;
+    if(c.signal.aborted||new DataView(pkt.buffer).getBigUint64(1)!==BigInt(++serial))return;
+    arm();dual=true;
+    if(pkt[0]===80)cursorPacket(pkt.subarray(9));
+    if(pkt[0]===66){
+     const k=new DataView(pkt.buffer).getUint32(9),part=pkt.subarray(13);
+     if(pending?.k===k)pending.resolve(part);
+     else {parts.set(k,part);if(parts.size>32)parts.delete(parts.keys().next().value)}
+    }
+   }
+   tail=buf.slice(p)
+  }
+ }catch{}finally{clearTimeout(timeout);c.abort();dual=false;aux=null;pending?.resolve(null);refreshLabel()}
+}
+function manageAux(){
+ if(!closed&&connected&&keys&&boost&&!wireless&&canFailover()){
+  if(!aux)receiveAux(aux=new AbortController())
+ }else aux?.abort()
+}
+async function assemble(data,signal){
+ const v=new DataView(data.buffer,data.byteOffset,data.length),k=v.getUint32(1),size=v.getUint32(5);
+ let part=parts.get(k);
+ const t=performance.now();
+ if(!part&&aux){
+  let timer;
+  part=await new Promise(resolve=>{pending={k,resolve};timer=setTimeout(resolve,28)});
+  pending=null;clearTimeout(timer)
+ }
+ parts.delete(k);
+ if(!part){
+  const r=await fetch('repair?part='+k,{signal});
+  if(!r.ok)throw Error();
+  part=new Uint8Array(await r.arrayBuffer());usbBytes+=part.length;repairs++
+ }
+ if(size!==data.length-9+part.length||size>9000000)throw Error();
+ splits++;waitMs+=performance.now()-t;
+ const out=new Uint8Array(size);out.set(data.subarray(9));out.set(part,data.length-9);
+ return out
+}
+function metrics(){
+ const now=performance.now(),dt=now-since;
+ if(dt<850)return '';
+ const USB=usbBytes*.008/dt,WiFi=wifiBytes*.008/dt,FPS=drawn*1000/dt;
+ const m={FPS,USB,WiFi,Mbps:USB+WiFi,USBms:usbRTT,WiFims:wifiRTT,Wait:waitMs/(splits||1),Split:splits,Repairs:repairs,Failure:failure};
+ summary=' · '+Math.round(FPS)+' FPS · '+m.Mbps.toFixed(1)+' Mbps';
+ since=now;drawn=usbBytes=wifiBytes=waitMs=splits=repairs=0;
+ refreshLabel();
+ return '&stats='+encodeURIComponent(JSON.stringify(m))
+}
+
+// USB delivers the page and the ephemeral keys. The standby socket never serves a page.
+let wireless=false,routeAbort,backUSB=false,usbGood=0;
+let wifiGood=0,wifiBad=0,wifiLast=0,usbRetryAfter=0,routeSince=0,codecRetry=false;
+const warm=()=>wifiGood>=2&&wifiBad<2&&performance.now()-wifiLast<5600;
+const canFailover=()=>warm()&&wifiBad===0;
+
+let activeCodec='',linkEpoch=0,hardware=Boolean(transport?.hw&&window.VideoDecoder);
+const enc=new TextEncoder(),dec=new TextDecoder();
+const refreshLabel=()=>{
+ if(!transport||!connected)return;
+ const mode=wireless?'Wi-Fi':transport.lan?'LAN':'USB';
+ label.textContent=mode+' · '+(activeCodec==='avc'?'H.264':'JPEG')+(transport.backup&&!wireless?(dual?' · 双通道':warm()?' · 热备就绪':' · 仅 USB'):'')+summary;
+};
+let keys,offset=0;
+async function importStandby(){
+ const b=transport.backup;
+ offset=b.clock-Date.now();
+ const load=(data,how)=>crypto.subtle.importKey('raw',Uint8Array.from(atob(data),c=>c.charCodeAt(0)),'AES-GCM',false,[how]);
+ keys={down:await load(b.down,'decrypt'),up:await load(b.up,'encrypt')};
+}
+async function unseal(body,id){
+ return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:body.subarray(0,12),additionalData:enc.encode(id)},keys.down,body.subarray(12)));
+}
+async function request(path,options={},wifi=wireless){
+ if(!wifi)return {r:await fetch(path,options)};
+ const [op,qs]=path.split('?'),query=new URLSearchParams(qs);
+ const id=crypto.randomUUID().replaceAll('-','');
+ const msg=JSON.stringify({ID:id,Client:client,Metrics:query.get('stats')||'',At:Date.now()+offset,Path:op,Body:options.body||'',Avc:query.get('avc')==='1',Codec:query.get('codec')||''});
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const sealed=await crypto.subtle.encrypt({name:'AES-GCM',iv},keys.up,enc.encode(msg));
+ const r=await fetch(transport.backup.url,{method:'POST',body:new Blob([iv,sealed]),signal:options.signal,keepalive:options.keepalive,redirect:'error',credentials:'omit'});
+ return {r,id}
+}
+async function sendAction(path,options={}){return (await request(path,options)).r}
+async function probe(){
+ while(!closed){
+  const checkUSB=wireless,start=performance.now();
+  try{
+   const {r,id}=await request('ping',{signal:AbortSignal.timeout(1100)},!checkUSB);
+   const body=new Uint8Array(await r.arrayBuffer());
+   if(!r.ok||dec.decode(checkUSB?body:await unseal(body,id))!=='mi9-ready')throw Error();
+   if(checkUSB)usbRTT=performance.now()-start;else wifiRTT=performance.now()-start;
+   if(checkUSB===wireless){
+     if(checkUSB){
+       usbGood++;
+       if(usbGood>=3 && performance.now()>=usbRetryAfter){
+         backUSB=true;routeAbort?.abort()
+       }
+     }else{
+       if(wifiBad||performance.now()-wifiLast>5600)wifiGood=0;
+       wifiLast=performance.now();wifiBad=0;wifiGood++;
+       if(wifiGood===2)report();
+     }
+   }
+  }catch{
+   if(checkUSB===wireless){
+     if(checkUSB){usbGood=0;usbRTT=0}
+     else if(++wifiBad>=2){wifiRTT=0;wifiGood=0;if(wifiBad===2)report()}
+   }
+  }
+  refreshLabel();
+  await new Promise(r=>setTimeout(r,checkUSB?700:(!connected||wifiGood===1)?650:2000))
+ }
+}
+async function report(){
+ if(closed||!connected||!activeCodec)return;
+ const start=performance.now(),wifi=wireless;
+ try{
+  const {r}=await request('report?codec='+activeCodec+'&warm='+(warm()?'1':'0')+metrics(),{signal:AbortSignal.timeout(1500)},wifi);
+  if(r.ok){if(wifi||transport.lan)wifiRTT=performance.now()-start;else usbRTT=performance.now()-start}
+ }catch{}
+}
+function painted(codec){
+ drawn++;
+ if(codec==='avc'){codecFailures=0;failure=''}
+ if(!connected||activeCodec!==codec){
+  connected=true;activeCodec=codec;$('#quality').hidden=codec==='avc';
+  $('i').style.background='#65e4ba';refreshLabel();menu();report();
+ }
+}
+async function stream(){
+ const epoch=++linkEpoch,viaWifi=wireless;
+ const control=routeAbort=new AbortController();
+ let decoder,watch,firstPicture,ts=0,fallback=false,jpegBusy=false,latest=null;
+ const watchdog=ms=>{clearTimeout(watch);watch=setTimeout(()=>control.abort(),ms)};
+ const failCodec=(e)=>{if(epoch===linkEpoch&&!closed&&!fallback){failure=e?.name||e||'H.264 解码失败';fallback=true;control.abort()}};
+ async function paintJPEG(){
+   jpegBusy=true;
+   try{while(latest&&epoch===linkEpoch&&!closed){
+     const data=latest;latest=null;
+     const img=await createImageBitmap(new Blob([data],{type:'image/jpeg'}));
+     if(epoch===linkEpoch&&!closed){ctx.drawImage(img,0,0,W,H);painted('jpeg')}
+     img.close();
+   }}catch{control.abort()}finally{jpegBusy=false}
+ }
+ function avc(data,key){
+    if(!decoder){
+      if(!key||!window.VideoDecoder)return failCodec();
+      let codec='avc1.42c02a';
+      for(let i=2;i+4<data.length;i++){
+        if(data[i-2]===0&&data[i-1]===0&&data[i]===1&&(data[i+1]&31)===7){
+          codec='avc1.'+Array.from(data.slice(i+2,i+5),x=>x.toString(16).padStart(2,'0')).join('');break
+        }
+      }
+      decoder=new VideoDecoder({output:frame=>{
+        clearTimeout(firstPicture);
+        if(epoch===linkEpoch&&!closed){ctx.drawImage(frame,0,0,W,H);painted('avc')}
+        frame.close()
+      },error:failCodec});
+      decoder.configure({codec,hardwareAcceleration:'prefer-hardware',optimizeForLatency:true});
+      firstPicture=setTimeout(()=>failCodec('首帧超时'),4500)
+    }
+    if(decoder.decodeQueueSize>24)return failCodec('解码队列拥塞');
+    decoder.decode(new EncodedVideoChunk({type:key?'key':'delta',timestamp:ts+=16667,data}));
+ }
+ watchdog(4500);
+ try{
+  const {r,id}=await request('stream?avc='+(hardware?'1':'0')+'&client='+client,{signal:control.signal},viaWifi);
+  if(!r.ok)throw Error();
+  const reader=r.body.getReader();
+  let tail=new Uint8Array(),seq=0;
+  if(hardware)firstPicture=setTimeout(failCodec,5000);
+  while(!closed){
+    const {value,done}=await reader.read();if(done)throw Error();
+    if(viaWifi||transport.lan)wifiBytes+=value.length;else usbBytes+=value.length;
+    watchdog(2600);
+    let joined=value;
+    if(tail.length){joined=new Uint8Array(tail.length+value.length);joined.set(tail);joined.set(value,tail.length)}
+    let p=0;
+    while(p+4<=joined.length){
+      const n=new DataView(joined.buffer,joined.byteOffset+p,4).getUint32(0);
+      if(n>9000000||n<9)throw Error();
+      if(p+4+n>joined.length)break;
+      let packet=joined.subarray(p+4,p+4+n);p+=4+n;
+      if(viaWifi)packet=await unseal(packet,id);if(control.signal.aborted)throw Error();
+      if(new DataView(packet.buffer,packet.byteOffset+1,8).getBigUint64(0)!==BigInt(++seq))throw Error();
+      let kind=String.fromCharCode(packet[0]),data=packet.subarray(9);
+      if(kind==='E'){finish();return}
+      if(kind==='P')cursorPacket(data);
+      if(kind==='M'){boost=!!data[0];manageAux()}
+      if(kind==='S'){kind=String.fromCharCode(data[0]);data=await assemble(data,control.signal);if(control.signal.aborted)throw Error()}
+      if(kind==='J'){clearTimeout(firstPicture);hardware=false;latest=data;if(!jpegBusy)paintJPEG()}
+      if(kind==='K'||kind==='D'){
+        if(!hardware)failCodec();
+        else try{if(!decoder)clearTimeout(firstPicture);avc(data,kind==='K')}catch{failCodec()}
+      }
+    }
+    tail=joined.subarray(p)
+  }
+ }finally{
+   ++linkEpoch;control.abort();clearTimeout(watch);clearTimeout(firstPicture);
+   if(decoder&&decoder.state!=='closed')decoder.close();
+   aux?.abort();lastMove=-1;
+   if(fallback)codecRetry=true;
+   if(fallback&&++codecFailures>=2){hardware=false;await sendAction('jpeg',{signal:AbortSignal.timeout(1000)}).catch(()=>{})}
+ }
+}
+async function live(){
+ if(transport.backup){try{await importStandby();probe()}catch{keys=null}}
+ const interval=setInterval(report,1000),manage=setInterval(manageAux,400);
+ let down=0,failures=0;
+ while(!closed){
+    try{await stream()}catch{}
+    if(closed)break;
+    if(connected||!down){down=Date.now();failures=0}
+    if(enabled)disable();
+    if(Date.now()-down>60000)break;
+    connected=false;pointer.style.display='none';activeCodec='';
+    const previous=wireless,now=performance.now();
+    // A configured standby address is not proof that a route works.
+    if(keys&&!codecRetry){
+      if(wireless){
+        if(backUSB){wireless=false;wifiGood=0;wifiBad=0}
+      }else if(canFailover()){
+        wireless=true;
+        usbRetryAfter=now+(routeSince&&now-routeSince<7000?12000:2500);
+      }
+    }
+    const changed=previous!==wireless;
+    if(changed){routeSince=now;usbGood=0;failures=0}
+    backUSB=false;
+    const mode=wireless?'Wi-Fi':transport.lan?'局域网':'USB';
+    label.textContent=codecRetry?(hardware?'重试 H.264…':'恢复 JPEG…'):changed?'切换到 '+mode+'…':'等待 '+mode+' 恢复';
+    $('i').style.background='#ffc768';menu();
+    const wait=changed||codecRetry?80:Math.min(1600,250*2**Math.min(3,failures++));
+    codecRetry=false;
+    await new Promise(r=>setTimeout(r,wait))
+ }
+ clearInterval(manage);clearInterval(interval);if(!closed)finish()
+}
+if(transport)live();else run();
+</script>
+</html>

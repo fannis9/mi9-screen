@@ -1,0 +1,6 @@
+* text=auto
+*.cmd text eol=crlf
+*.sh text eol=lf
+*.py text eol=lf
+lan-allow text eol=lf
+*.url text eol=crlf

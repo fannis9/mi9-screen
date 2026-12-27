@@ -1,0 +1,102 @@
+#!/usr/bin/python3 -I
+"""Interactive, single-client UFW exception for a running Mi9 Screen session."""
+import contextlib, ipaddress, os, re, signal, subprocess, sys, time
+from pathlib import Path
+
+ADB = Path(__file__).resolve().with_name('adb')
+ADB = str(ADB) if ADB.is_file() else 'adb'
+UFW = ['/usr/bin/sudo', '/usr/sbin/ufw']
+
+def run(*args):
+    return subprocess.check_output(args, stdin=subprocess.DEVNULL, text=True,
+                                   stderr=subprocess.DEVNULL, timeout=6).strip()
+
+def private(x):
+    ip = ipaddress.IPv4Address(x)
+    if not any(ip in ipaddress.ip_network(net) for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):
+        raise ValueError('需要内网 IPv4 地址')
+    return str(ip)
+
+def listener(host):
+    for line in run('ss','-H','-ltnpe','sport = :47193').splitlines():
+        if len(line.split())>3 and line.split()[3]==host+':47193' and 'Mi9Screen' in line:
+            # Queue lengths change when a client connects. Track the socket itself.
+            identity = re.search(r'ino:(\d+)',line) or re.search(r'pid=(\d+),fd=(\d+)',line)
+            if identity:return identity.groups()
+    return None
+
+def phone_address():
+    try:
+        addr=run(ADB,'shell','ip -4 -o addr show wlan0')
+        return private(re.search(r'inet ([0-9.]+)/',addr)[1])
+    except (OSError,subprocess.SubprocessError,TypeError,ValueError):
+        return ''
+
+def probe(host,phone):
+    if phone_address()!=phone:
+        print('无法通过 USB 测试，请在手机上确认连接状态。')
+        return
+    try:
+        response=run(ADB,'shell',f'printf "GET /health HTTP/1.0\\r\\nHost: {host}:47193\\r\\n\\r\\n" | toybox nc -w 3 -W 3 {host} 47193')
+        if response.startswith('HTTP/'):
+            print('✓ 手机通过 Wi-Fi 收到了副屏服务的响应。请等手机显示「热备就绪」或使用配对码。')
+            return
+    except (OSError,subprocess.SubprocessError):
+        pass
+    print('手机未收到服务响应。保持本窗口打开，检查 UFW 规则顺序、手机网络与 AP 隔离。')
+
+def main():
+    if os.geteuid()==0:raise ValueError('请以普通用户启动此工具')
+    host=private(sys.argv[1])
+    identity=listener(host)
+    if not identity:raise ValueError('未找到监听端口。请启动智能模式，或重新生成局域网配对码。')
+    phone=phone_address()
+    print('Mi9 Screen  ·  临时放行 Wi-Fi\n只在可信网络使用。停止共享后会尝试撤销规则。')
+    while True:
+        if not phone:phone=private(input('手机 Wi-Fi IPv4 地址：').strip())
+        print(f'手机 {phone}  →  电脑 {host}  TCP 47193')
+        answer=input('输入 yes 放行，或输入其他手机 IP。输入 n 取消：').strip().lower()
+        if answer in ('yes','y','是','确认'):break
+        if answer in ('no','n','取消'):return print('已取消，未修改防火墙。')
+        try:phone=private(answer)
+        except ValueError:print('没有确认。请直接输入 yes 再回车。')
+    route=run('ip','-4','route','get',phone).split()
+    if 'via' in route or route[route.index('src')+1]!=host or host==phone:
+        raise ValueError('请检查手机和电脑是否在同一局域网')
+    iface=route[route.index('dev')+1]
+    rule=['allow','in','on',iface,'proto','tcp','from',phone,'to',host,'port','47193']
+    remove=UFW+['delete']+rule
+    print('请在本机终端完成管理员验证。输入密码时不会显示字符。')
+    added=subprocess.check_output(UFW+['show','added'],text=True)
+    matches=[line for line in added.splitlines() if re.search(r'\b47193\b',line)]
+    if matches:
+        print('已存在涉及该端口的规则，为避免覆盖或误删，未新增规则。')
+        print(*matches,sep='\n')
+        probe(host,phone)
+        return
+    if listener(host)!=identity:raise ValueError('原共享已结束。请在智能模式下重新启动此工具。')
+    print('异常退出后可用以下命令撤销本次规则：\n'+' '.join(remove))
+    def stop(*args):raise KeyboardInterrupt
+    for sig in (signal.SIGTERM,signal.SIGHUP):signal.signal(sig,stop)
+    installed=False
+    try:
+        subprocess.run(UFW+rule,check=True)
+        installed=True
+        print('放行命令执行成功。请保持终端开启。正在从手机实测…')
+        probe(host,phone)
+        print('停止共享会撤销放行。也可按 Ctrl+C 主动撤销。')
+        while listener(host)==identity:time.sleep(1)
+    finally:
+        for sig in (signal.SIGHUP,signal.SIGINT,signal.SIGTERM):signal.signal(sig,signal.SIG_IGN)
+        if installed:
+            print('正在撤销临时规则，如有提示请再次完成管理员验证。')
+            subprocess.run(remove,check=True)
+            print('临时规则已撤销。')
+
+if __name__=='__main__':
+    try:main()
+    except (EOFError,KeyboardInterrupt):print('操作已中断。')
+    except Exception as exc:print('操作未完成：',exc)
+    finally:
+        with contextlib.suppress(EOFError,KeyboardInterrupt):
+            input('按回车关闭窗口…')
