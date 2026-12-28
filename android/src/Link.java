@@ -20,6 +20,7 @@ final class Link {
     final Main ui;
     final String base,origin,client=id();
     final Surface screen;
+    final Pairing pair;
     volatile boolean closed,wireless,boost,dual,hw,touch,ready,returnUSB;
     volatile String codec="",failure="";
     volatile int w,h;
@@ -39,7 +40,8 @@ final class Link {
     private volatile boolean gotFrame;
     private final AtomicBoolean jpgPending=new AtomicBoolean();
 
-    Link(Main ui,String url,Surface surface){
+    Link(Main ui,String url,Surface surface,Pairing pair){
+        this.pair=pair;
         this.ui=ui;base=url;screen=surface;origin=url.substring(0,url.indexOf('/',8));
     }
     static long now(){return SystemClock.elapsedRealtime();}
@@ -69,7 +71,8 @@ final class Link {
             this.lan=lan;
             request=id();
             conn=(HttpURLConnection)new URL(lan?wifi:base+path).openConnection(Proxy.NO_PROXY);
-            conn.setConnectTimeout(1000);
+            if(pair!=null)((javax.net.ssl.HttpsURLConnection)conn).setSSLSocketFactory(pair.sockets);
+            conn.setConnectTimeout(pair==null?1000:3000);
             conn.setReadTimeout(path.startsWith("stream")||path.equals("aux")?2700:1100);
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);
@@ -112,7 +115,7 @@ final class Link {
             int n=input.readInt();
             if(n<9||n>9000000)throw new IOException("Frame length");
             byte[] b=new byte[n];input.readFully(b);
-            (lan?wifiBytes:usbBytes).addAndGet(n+4);
+            (lan||pair!=null?wifiBytes:usbBytes).addAndGet(n+4);
             ByteBuffer p=ByteBuffer.wrap(decrypt(b));
             if(p.getLong(1)!=++serial)throw new IOException("Out of order");
             p.position(9);return p;
@@ -218,11 +221,11 @@ final class Link {
                 String m=new JSONObject().put("FPS",fps).put("Mbps",u+f).put("USB",u).put("WiFi",f)
                     .put("USBms",usbTime).put("WiFims",wifiTime).put("Wait",wait.getAndSet(0)/(double)Math.max(1,s))
                     .put("Split",s).put("Repairs",repairs.getAndSet(0)).put("Failure",failure).toString();
-                String mode=lan?"Wi-Fi":dual?"USB + Wi-Fi":warm()?"USB · 热备就绪":"USB";
-                ui.status(this,String.format(Locale.US,"%s   ·   %s   ·   %.0f FPS   ·   %.1f Mbps",mode,hw?"H.264":"JPEG",fps,u+f));
+                String mode=pair!=null?"Wi-Fi 加密":lan?"Wi-Fi":dual?"USB + Wi-Fi":warm()?"USB · 热备就绪":"USB";
+                ui.status(this,frames,String.format(Locale.US,"%s   ·   %s   ·   %.0f FPS   ·   %.1f Mbps",mode,hw?"H.264":"JPEG",fps,u+f));
                 long begin=now();
                 simple("report?codec="+codec+"&warm="+(warm()?1:0)+"&stats="+URLEncoder.encode(m,"UTF-8"),lan,m);
-                if(lan)wifiTime=now()-begin;else usbTime=now()-begin;
+                if(lan||pair!=null)wifiTime=now()-begin;else usbTime=now()-begin;
             }catch(Exception ignored){}
         }
     }
@@ -288,7 +291,7 @@ final class Link {
                 }
                 if(closed)return;
                 w=cfg.getInt("w");h=cfg.getInt("h");touch=cfg.getBoolean("touch");hw=cfg.getBoolean("hw");
-                JSONObject net=cfg.optJSONObject("backup");
+                JSONObject net=pair==null?cfg.optJSONObject("backup"):null;
                 if(net!=null){
                     ui.remember(this,cfg.toString(),offset);
                     wifi=net.getString("url");
@@ -321,7 +324,7 @@ final class Link {
                     }
                     if(prev!=wireless)switchAt=now();
                     returnUSB=false;
-                    ui.reconnecting(this,retry?(hw?"重试 H.264…":"切换 JPEG…"):(wireless?"连接 Wi-Fi…":"连接 USB…"));
+                    ui.reconnecting(this,retry?(hw?"重试 H.264…":"切换 JPEG…"):(wireless||pair!=null?"连接 Wi-Fi…":"连接 USB…"));
                     sleep(prev!=wireless||retry?100:450);
                 }
             }catch(Exception e){Log.w("Mi9Native","Session ended "+e.getClass().getSimpleName());}

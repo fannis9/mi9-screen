@@ -9,44 +9,63 @@ button:hover{filter:brightness(1.15)}button.on,#start{background:#8bebca;color:#
 img{display:block;width:240px;max-width:100%;margin:20px auto;border-radius:12px}a{color:#95e0ff}summary{cursor:pointer;color:#bce3ff}code{overflow-wrap:anywhere}#error{color:#ffb99c}
 [hidden]{display:none!important}
 </style>
-<main><header><h1>Mi9 <b>Screen</b> 4.1</h1><small id="os"></small></header>
+<main><header><h1>Mi9 <b>Screen</b> 4.3</h1><small id="os"></small></header>
 <article><div id="autoPanel" hidden><section><b id="autoText"></b><button id="pauseAuto"></button></section><p id="autoInfo"></p></div><div id="setup"><label>输出屏幕<select id="screen"></select></label>
 <p id="win" hidden>Windows 只能采集已启用的屏幕。若只有主屏，请先连接显示器、HDMI 虚拟显示器或安装<a target="_blank" rel="noreferrer" href="https://github.com/VirtualDrivers/Virtual-Display-Driver/releases">虚拟显示驱动</a>，在 Win + P 中选「扩展」，再刷新此页。</p>
-<section><button id="usb" class="on">USB 直连</button><button id="smart">智能切换</button><button id="boost">双通道</button><button id="lan">局域网</button></section>
+<section><button id="usb" class="on">USB 直连</button><button id="smart">智能切换</button><button id="boost">双通道</button><button id="apk">APK 无线</button><button id="lan">浏览器扫码</button></section>
 <div id="wire"><p><label><input id="browser" type="checkbox"> 仅使用 Chrome（默认优先启动原生 APK）</label></p><p>在手机上开启 USB 调试并授权这台电脑。点下方按钮后可随时插线，限一台已授权的手机。</p>
 <p id="missing" hidden>缺少 ADB。请从 <a href="https://developer.android.com/tools/releases/platform-tools" rel="noreferrer" target="_blank">Android 官网</a> 下载并解压，将 platform-tools 文件夹放在程序旁，再刷新。局域网模式无需 ADB。</p></div>
-<p id="about" hidden>先插 USB 线，把本次连接密钥交给手机。看到「热备就绪」后可以拔线。Wi-Fi 仅在切换后传送画面。切换后需重新开启触控。</p><div id="wifi" hidden><p id="plain">仅在可信网络使用。HTTP 画面未加密。选与手机同网段的地址，启动后用手机扫码。</p><select id="ip"></select></div>
+<p id="about" hidden>先插 USB 线，把本次连接密钥交给手机。看到「热备就绪」后可以拔线。Wi-Fi 仅在切换后传送画面。切换后需重新开启触控。</p><div id="wifi" hidden><p id="secure" hidden>与手机连接同一局域网，打开 Mi9 副屏扫码。已记住的手机可自动连接本次共享。画面和触控使用 TLS 加密。 <button id="forget" hidden>撤销手机配对</button></p><p id="plain">仅在可信网络使用。HTTP 画面未加密。选与手机同网段的地址，启动后用手机扫码。</p><select id="ip"></select></div>
 <p id="resolution" hidden><label><input type="checkbox" id="native"> 原生虚拟屏 2340 × 1080（默认 1560 × 720）</label></p><p id="codec"><label><input type="checkbox" id="hw" checked> 优先 H.264 硬件加速，失败自动切回 JPEG</label></p><p><label><input type="checkbox" id="touch" checked> 允许手机触控鼠标</label></p><button id="start">等待插线</button></div>
-<div id="session" hidden><b id="text"></b><p id="info"></p><button id="allow" hidden>Ubuntu 防火墙临时放行…</button><div id="pair" hidden><img id="qr" alt="手机扫码连接"><details><summary>手动输入一次性地址</summary><code id="link"></code></details></div><p id="numbers"></p><p id="metrics"></p><button hidden id="toggle"></button> <button id="revoke" hidden>禁止手机触控</button> <button id="stop">停止共享</button></div>
+<div id="session" hidden><b id="text"></b><p id="info"></p><button id="allow" hidden>Ubuntu 防火墙临时放行…</button><div id="pair" hidden><div id="discovery" hidden><p>手机点「等待配对」，在下方选择与手机一致的编号，再在手机确认。也可以直接扫码。</p><button id="find">查找手机</button> <span id="devices"></span></div><img id="qr" alt="手机扫码连接"><details><summary id="manual">手动输入一次性地址</summary><code id="link"></code></details></div><p id="numbers"></p><p id="metrics"></p><button hidden id="toggle"></button> <button id="revoke" hidden>禁止手机触控</button> <button id="stop">停止共享</button></div>
 <div id="error"></div></article>
 <footer><small>关闭本页不会退出 · 原生 APK 优先</small><button id="exit">退出程序</button></footer></main>
 <script>
 const $=id=>document.getElementById(id);let wifi=false,armed=false,initialized=false,ds=[];
-let smart=false,boost=false;
+let apk=false,smart=false,boost=false;
 const about=$('about').textContent;
 function choose(mode){
  boost=mode==='boost';smart=boost||mode==='smart';
- $('about').textContent=boost?'插线启动，Wi-Fi 连通后分担大帧。两路同时发送鼠标和触控，网络不佳时自动减少分流。':about;wifi=mode==='lan';
- for(const id of ['usb','lan','smart','boost'])$(id).className=mode===id?'on':'';
- $('touch').checked=!wifi;$('wire').hidden=wifi;$('wifi').hidden=!(wifi||smart);
- $('plain').hidden=!wifi;$('about').hidden=!smart;$('codec').hidden=wifi;
- $('start').textContent=wifi?'生成配对码':boost?'启动双通道':smart?'启动智能模式':'等待插线'
+ $('about').textContent=boost?'插线启动，Wi-Fi 连通后分担大帧。两路同时发送鼠标和触控，网络不佳时自动减少分流。':about;apk=mode==='apk';wifi=mode==='lan'||apk;
+ for(const id of ['usb','lan','smart','boost','apk'])$(id).className=mode===id?'on':'';
+ $('touch').checked=!wifi||apk;$('secure').hidden=!apk;$('wire').hidden=wifi;$('wifi').hidden=!(wifi||smart);
+ $('plain').hidden=!wifi||apk;$('about').hidden=!smart;$('codec').hidden=wifi&&!apk;
+ $('start').textContent=apk?'开启 APK 无线共享':wifi?'生成配对码':boost?'启动双通道':smart?'启动智能模式':'等待插线'
 }
-for(const id of ['usb','lan','smart','boost'])$(id).onclick=()=>choose(id);
+for(const id of ['usb','lan','smart','boost','apk'])$(id).onclick=()=>choose(id);
 async function post(action,params={}){
  const r=await fetch(action,{method:'POST',body:new URLSearchParams(params)})
  if(!r.ok){$('error').textContent=await r.text();return}
  if(action=='exit'){document.querySelector('article').textContent='已退出，可以关闭此页。';clearInterval(timer);return}
  $('error').textContent='';refresh()
 }
+$('forget').onclick=()=>{if(confirm('撤销已保存的无线配对？手机下次需要重新扫码。'))post('forgetwifi')};
 $('revoke').onclick=()=>post('revoke');$('allow').onclick=()=>post('allow');$('exit').onclick=()=>post('exit');$('stop').onclick=()=>post('stop');
 $('start').onclick=()=>{
  const idx=$('screen').value,ip=wifi?$('ip').value:'';
  if(!ds[idx]||(smart||wifi)&&!$('ip').value){$('error').textContent='没有可用屏幕或内网地址，请检查连接并刷新';return}
  if(ds[idx].Primary&&!confirm('你选择了主屏镜像。手机将看到主屏上的所有内容，继续吗？'))return
  const touch=$('touch').checked?'yes':'no';
- if(wifi&&touch==='yes'&&!confirm('局域网 HTTP 未加密。仅在可信网络中允许配对手机控制电脑鼠标。是否允许？'))return
- post('start',{idx,browser:$('browser').checked?'yes':'no',boost:boost?"yes":"no",native:$('native').checked?"yes":"no",name:ds[idx].Name,ip,touch,smart:smart?$('ip').value:'',hw:!wifi&&$('hw').checked?'yes':'no'})
+ if(wifi&&!apk&&touch==='yes'&&!confirm('局域网 HTTP 未加密。仅在可信网络中允许配对手机控制电脑鼠标。是否允许？'))return
+ post('start',{idx,apk:apk?'yes':'no',browser:$('browser').checked?'yes':'no',boost:boost?"yes":"no",native:$('native').checked?"yes":"no",name:ds[idx].Name,ip,touch,smart:smart?$('ip').value:'',hw:(!wifi||apk)&&$('hw').checked?'yes':'no'})
+};
+$('find').onclick=async()=>{
+ const list=$('devices');list.textContent='查找中…';$('find').disabled=true;
+ try{
+  const response=await fetch('phones',{method:'POST'});
+  if(!response.ok)throw Error();
+  const ids=await response.json();
+  list.textContent=ids.length?'':'未发现手机，可重试或扫码';
+  for(const id of ids){
+   const b=document.createElement('button');b.textContent=id;
+   b.onclick=async()=>{
+    if(!confirm('手机显示的编号是否为 '+id+'？只给这台设备发送配对邀请。'))return;
+    const r=await fetch('invite',{method:'POST',body:new URLSearchParams({id})});
+    list.textContent=r.ok?'请在手机确认连接':await r.text()
+   };
+   list.append(b)
+  }
+ }catch(e){list.textContent='查找失败，请重试'}finally{$('find').disabled=false}
 };
 async function refresh(){
  const r=await fetch('state');const s=await r.json();
@@ -56,10 +75,11 @@ async function refresh(){
  $('screen').replaceChildren(...ds.map((d,i)=>new Option(d.Name,i)));
  $('screen').selectedIndex=Math.max(0,ds.findIndex(d=>!d.Primary));
  $('ip').replaceChildren(...s.ips.map(ip=>new Option(ip,ip)));
- if(!s.adb)choose('lan');
+ if(!s.adb)choose('apk');
  if(s.auto&&s.os==='linux')$('native').checked=true;
  if(armed)$('error').textContent=s.auto?'':s.text;
  }
+ $('forget').hidden=!s.savedWiFi;
  $('autoPanel').hidden=!s.auto;
  $('autoText').textContent=s.paused?'手动模式':s.held&&!s.active?'自动连接已暂停':s.automatic?'小米 9 · 已自动启动':s.active?'手动共享中':'自动连接 · '+s.text;
  $('pauseAuto').hidden=!!s.active&&!s.automatic;
@@ -67,10 +87,15 @@ async function refresh(){
  $('pauseAuto').onclick=()=>post(s.paused||s.held?'resume':'pause');
  $('autoInfo').textContent=s.paused?'本次运行仅手动启动。':s.active?'停止共享后可重新插线或点「立即连接」。':s.held?'重新插线或点「立即连接」恢复。':'插入已绑定的手机并解锁即可。程序退出后停止等待。';
  armed=s.active;$('setup').hidden=armed;$('session').hidden=!armed;
- $('revoke').hidden=!s.touch;$('text').textContent=s.text;$('info').textContent=(s.smart?(s.boost?'双通道 · ':'智能模式 · ')+(s.linkMode||'连接中')+(s.linkMode==='Wi-Fi'?'':s.side?' · 两路已连接':s.backupOK?' · 热备就绪':' · 热备未通'):s.lan?'局域网':'USB')+' · '+s.screen;
+ $('revoke').hidden=!s.touch;$('text').textContent=s.text;$('info').textContent=(s.smart?(s.boost?'双通道 · ':'智能模式 · ')+(s.linkMode||'连接中')+(s.linkMode==='Wi-Fi'?'':s.side?' · 两路已连接':s.backupOK?' · 热备就绪':' · 热备未通'):s.apk?'APK 无线 · TLS':s.lan?'局域网':'USB')+' · '+s.screen;
+ $('discovery').hidden=!s.apk||!s.qr;if(!s.qr)$('devices').replaceChildren();
  $('pair').hidden=!s.qr;$('allow').hidden=s.os!=='linux'||!(s.qr||s.smart&&!s.backupOK);
- if(s.qr&&$('link').textContent!==s.link){$('link').textContent=s.link;$('qr').src='qr?'+Date.now()}
- if(!s.qr){$('link').textContent='';$('qr').removeAttribute('src')}
+ if(s.qr&&$('qr').dataset.invite!==s.link){
+ $('qr').dataset.invite=s.link;
+ $('manual').textContent=s.apk?'手动输入 IP 和配对码':'手动输入一次性地址';
+ const fields=s.link.split(':');
+ $('link').textContent=s.apk?'IP  '+fields[2]+'  ·  配对码  '+fields[3].match(/.{4}/g).join('-'):s.link;$('qr').src='qr?'+Date.now()}
+ if(!s.qr){delete $('qr').dataset.invite;$('link').textContent='';$('qr').removeAttribute('src')}
  $('toggle').hidden=!s.smart;
  $('toggle').textContent=s.boost?'切回智能模式':'开启双通道';
  $('toggle').onclick=()=>post('performance',{on:s.boost?'0':'1'});

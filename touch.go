@@ -14,7 +14,11 @@ type gesture struct {
 }
 
 func (s *session) touch(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" || r.Header.Get("Origin") != "http://"+r.Host || r.Header.Get("X-Mi9") != "touch" || !s.allowed.Load() {
+	scheme := "http://"
+	if r.TLS != nil {
+		scheme = "https://"
+	}
+	if r.Method != "POST" || r.Header.Get("Origin") != scheme+r.Host || r.Header.Get("X-Mi9") != "touch" || !s.allowed.Load() {
 		http.Error(w, "disabled", 403)
 		return
 	}

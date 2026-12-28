@@ -315,9 +315,9 @@ func monitor(ctx context.Context) {
 		if ctx.Err() != nil || auto.paused.Load() || auto.held.Load() || auto.generation.Load() != generation {
 			continue
 		}
-		err := launch(ctx, d, "", true, ip, true, false, false, auto.serial)
+		err := launch(ctx, d, "", true, ip, true, false, false, auto.serial, false)
 		if err != nil && ip != "" {
-			err = launch(ctx, d, "", true, "", true, false, false, auto.serial)
+			err = launch(ctx, d, "", true, "", true, false, false, auto.serial, false)
 		}
 		if err != nil {
 			m.fail(now)

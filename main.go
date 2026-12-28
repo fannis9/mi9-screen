@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
@@ -40,6 +41,7 @@ type display struct {
 type session struct {
 	streamState
 	boostState
+	apk         *apkPair
 	browserOnly bool
 	bound       string
 	input       chan gesture
@@ -118,11 +120,28 @@ func (s *session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.Lock()
 	host := s.host
 	s.Unlock()
+	if s.apk != nil {
+		if r.TLS == nil || r.Host != host || s.ctx.Err() != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/join" {
+			s.pairAPK(w, r)
+			return
+		}
+		s.Lock()
+		paired := s.paired
+		s.Unlock()
+		if !paired || r.Header.Get("X-Mi9") == "" {
+			http.NotFound(w, r)
+			return
+		}
+	}
 	if (r.Method != "GET" && !(r.Method == "POST" && r.URL.Path == s.path+"touch")) || r.Host != host || s.ctx.Err() != nil {
 		http.NotFound(w, r)
 		return
 	}
-	if s.lan {
+	if s.lan && s.apk == nil {
 		if r.URL.Path == "/pair/"+s.ticket {
 			s.Lock()
 			ok := !s.paired
@@ -150,7 +169,7 @@ func (s *session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	path := strings.TrimPrefix(r.URL.Path, s.path)
 	switch {
-	case path == "android" && !s.lan && r.Header.Get("X-Mi9") == "native":
+	case path == "android" && (!s.lan || s.apk != nil) && r.Header.Get("X-Mi9") == "native":
 		w.Header().Set("Content-Type", "application/json")
 		var link json.RawMessage
 		if s.backup != nil {
@@ -265,7 +284,7 @@ var active *session
 var message = "选择输出屏幕和连接方式"
 
 func status(text string) { mu.Lock(); message = text; mu.Unlock() }
-func launch(parent context.Context, d display, ip string, allow bool, smart string, hw bool, boost, browserOnly bool, bound string) error {
+func launch(parent context.Context, d display, ip string, allow bool, smart string, hw bool, boost, browserOnly bool, bound string, nativeLAN bool) error {
 	mu.Lock()
 	defer mu.Unlock()
 	if parent.Err() != nil || bound != "" && (auto.held.Load() || auto.paused.Load()) {
@@ -308,7 +327,16 @@ func launch(parent context.Context, d display, ip string, allow bool, smart stri
 	s.input = make(chan gesture)
 	s.allowed.Store(allow)
 	s.disable = make(chan struct{})
-	s.prefer = hw && !lan
+	if lan && nativeLAN {
+		s.apk, err = newAPKPair(ip, wirelessFile("."))
+		if err != nil {
+			cancel()
+			ln.Close()
+			return err
+		}
+		ln = tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{s.apk.cert}, MinVersion: tls.VersionTLS12})
+	}
+	s.prefer = hw && (!lan || s.apk != nil)
 	if smart != "" {
 		if lan {
 			cancel()
@@ -325,6 +353,9 @@ func launch(parent context.Context, d display, ip string, allow bool, smart stri
 	message = "等待 USB 设备授权"
 	if lan {
 		message = "请用手机扫码，配对码两分钟内有效"
+		if s.apk != nil {
+			message = "等待手机 · 两分钟内配对，已记住的手机可直接打开 APK"
+		}
 	}
 	srv := &http.Server{Handler: s, ReadHeaderTimeout: 4 * time.Second, IdleTimeout: 8 * time.Second, WriteTimeout: 6 * time.Second, MaxHeaderBytes: 8192}
 	go func() {
@@ -562,6 +593,8 @@ func main() {
 			mu.Unlock()
 			state := map[string]any{"active": s != nil, "text": text, "screens": displays(), "ips": networks(), "adb": adbPath() != "", "os": runtime.GOOS}
 			state["auto"] = auto.serial != ""
+			_, pairErr := os.Stat(wirelessFile("wifi-phone"))
+			state["savedWiFi"] = pairErr == nil
 			state["paused"] = auto.paused.Load()
 			state["held"] = auto.held.Load()
 			if s != nil {
@@ -580,11 +613,12 @@ func main() {
 				state["touch"] = s.allowed.Load()
 				state["screen"] = s.d.Name
 				state["lan"] = s.lan
+				state["apk"] = s.apk != nil
 				state["qr"] = s.lan && !s.paired
 				state["frames"] = s.seq
 				state["moves"] = s.moves
 				if s.lan && !s.paired {
-					state["link"] = "http://" + s.host + "/pair/" + s.ticket
+					state["link"] = s.invitation()
 				}
 				s.Unlock()
 				if last := s.last.Load(); last > 0 {
@@ -610,7 +644,7 @@ func main() {
 				http.NotFound(w, r)
 				return
 			}
-			b, err := qr.Encode("http://"+s.host+"/pair/"+s.ticket, qr.Medium, 320)
+			b, err := qr.Encode(s.invitation(), qr.Medium, 320)
 			if err != nil {
 				http.Error(w, "QR failed", 500)
 				return
@@ -643,8 +677,25 @@ func main() {
 			if runtime.GOOS == "linux" && r.FormValue("native") == "yes" {
 				screens[idx] = display{Name: "GNOME · 2340 × 1080", W: 2340, H: 1080}
 			}
-			if err := launch(ctx, screens[idx], r.FormValue("ip"), r.FormValue("touch") == "yes", r.FormValue("smart"), r.FormValue("hw") == "yes", r.FormValue("boost") == "yes", r.FormValue("browser") == "yes", ""); err != nil {
+			if err := launch(ctx, screens[idx], r.FormValue("ip"), r.FormValue("touch") == "yes", r.FormValue("smart"), r.FormValue("hw") == "yes", r.FormValue("boost") == "yes", r.FormValue("browser") == "yes", "", r.FormValue("apk") == "yes"); err != nil {
 				http.Error(w, err.Error(), 409)
+				return
+			}
+			w.WriteHeader(204)
+		case "phones", "invite":
+			mu.Lock()
+			s := active
+			mu.Unlock()
+			s.discover(w, r, path == "invite")
+		case "forgetwifi":
+			mu.Lock()
+			defer mu.Unlock()
+			if active != nil {
+				http.Error(w, "请先停止共享", 409)
+				return
+			}
+			if err := os.Remove(wirelessFile("wifi-phone")); err != nil && !os.IsNotExist(err) {
+				http.Error(w, "无法撤销配对", 500)
 				return
 			}
 			w.WriteHeader(204)
@@ -721,7 +772,7 @@ func main() {
 			}
 		}
 		if len(extra) == 1 {
-			if err := launch(ctx, extra[0], "", true, "", true, false, false, ""); err != nil {
+			if err := launch(ctx, extra[0], "", true, "", true, false, false, "", false); err != nil {
 				status(err.Error())
 			}
 		}

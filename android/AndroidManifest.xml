@@ -1,7 +1,11 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.fannis.mi9screen" android:versionName="4.1.0" android:versionCode="410">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.fannis.mi9screen" android:versionName="4.3.0" android:versionCode="430">
  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35"/>
  <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.CAMERA"/>
+ <uses-feature android:name="android.hardware.camera" android:required="false"/>
+ <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
  <application android:allowBackup="false" android:usesCleartextTraffic="true" android:label="Mi9 副屏" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar" android:hardwareAccelerated="true">
+  <activity android:name=".Scan" android:screenOrientation="landscape" android:exported="false"/>
   <activity android:name=".Connect" android:taskAffinity="" android:excludeFromRecents="true" android:permission="android.permission.DUMP" android:exported="true" android:theme="@android:style/Theme.NoDisplay"/>
   <activity android:name=".Main" android:screenOrientation="sensorLandscape" android:launchMode="singleTask" android:exported="true" android:configChanges="orientation|screenSize|smallestScreenSize">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
